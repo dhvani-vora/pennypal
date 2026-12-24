@@ -166,22 +166,20 @@ SET search_path = ''
 AS $$
 BEGIN
     IF OLD.status = 'posted' THEN
-        RAISE EXCEPTION 'Posted journal entries cannot be modified or deleted.';
+        RAISE EXCEPTION
+            'Posted journal entries cannot be modified or deleted.';
     END IF;
 
     IF TG_OP = 'DELETE' THEN
         RETURN OLD;
     END IF;
 
-    -- Users cannot change the owner, currency, status,
-    -- posting timestamp, or reversal relationship directly.
     IF NEW.user_id IS DISTINCT FROM OLD.user_id
        OR NEW.currency IS DISTINCT FROM OLD.currency
-       OR NEW.status IS DISTINCT FROM OLD.status
-       OR NEW.posted_at IS DISTINCT FROM OLD.posted_at
        OR NEW.reversal_of_id IS DISTINCT FROM OLD.reversal_of_id
     THEN
-        RAISE EXCEPTION 'Protected journal entry fields cannot be changed directly.';
+        RAISE EXCEPTION
+            'Protected journal entry fields cannot be changed directly.';
     END IF;
 
     RETURN NEW;
