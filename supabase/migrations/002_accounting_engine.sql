@@ -94,6 +94,7 @@ ON public.journal_lines(ledger_account_id);
 -- Lines can only be added to a draft entry.
 -- The account must belong to the same user and currency.
 
+
 CREATE OR REPLACE FUNCTION public.validate_journal_line()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -104,15 +105,17 @@ DECLARE
     v_entry_user UUID;
     v_entry_currency CHAR(3);
     v_entry_status TEXT;
+    v_reversal_of UUID;
 
     v_account_user UUID;
     v_account_currency CHAR(3);
     v_account_active BOOLEAN;
 BEGIN
-    SELECT user_id, currency, status
-    INTO v_entry_user, v_entry_currency, v_entry_status
+    SELECT user_id, currency, status, reversal_of_id
+    INTO v_entry_user, v_entry_currency, v_entry_status, v_reversal_of
     FROM public.journal_entries
-    WHERE id = NEW.journal_entry_id;
+    WHERE id = NEW.journal_entry_id
+    FOR UPDATE;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Journal entry does not exist.';
@@ -143,7 +146,19 @@ BEGIN
         RAISE EXCEPTION 'Journal entry and ledger account currencies must match.';
     END IF;
 
-    IF NOT v_account_active THEN
+    IF NOT v_account_active AND NOT (
+        v_reversal_of IS NOT NULL
+        AND EXISTS (
+            SELECT 1
+            FROM public.journal_lines original_line
+            JOIN public.journal_entries original_entry
+                ON original_entry.id = original_line.journal_entry_id
+            WHERE original_line.journal_entry_id = v_reversal_of
+              AND original_line.ledger_account_id = NEW.ledger_account_id
+              AND original_entry.user_id = v_entry_user
+              AND original_entry.status = 'posted'
+        )
+    ) THEN
         RAISE EXCEPTION 'Cannot use an inactive ledger account.';
     END IF;
 
@@ -297,11 +312,27 @@ BEGIN
         ON la.id = jl.ledger_account_id
     JOIN public.journal_entries je
         ON je.id = jl.journal_entry_id
+
     WHERE jl.journal_entry_id = p_entry_id
       AND (
           la.owner_user_id <> je.user_id
           OR la.currency <> je.currency
-          OR la.is_active = FALSE
+          OR (
+              la.is_active = FALSE
+              AND NOT (
+                  je.reversal_of_id IS NOT NULL
+                  AND EXISTS (
+                      SELECT 1
+                      FROM public.journal_lines original_line
+                      JOIN public.journal_entries original_entry
+                        ON original_entry.id = original_line.journal_entry_id
+                      WHERE original_line.journal_entry_id = je.reversal_of_id
+                        AND original_line.ledger_account_id = la.id
+                        AND original_entry.user_id = je.user_id
+                        AND original_entry.status = 'posted'
+                  )
+              )
+          )
       );
 
     IF v_invalid_accounts > 0 THEN
